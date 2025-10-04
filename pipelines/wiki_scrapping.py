@@ -3,10 +3,26 @@ import requests
 from bs4 import BeautifulSoup
 import json
 import geopy
+from geopy.geocoders import Nominatim
+from geopy.extra.rate_limiter import RateLimiter
+from functools import lru_cache
+from datetime import datetime
+import os
+import pickle
 # from sqlalchemy import create_engine
 
 # import logging
 # logger = logging.getLogger("airflow.task")
+
+geolocator = Nominatim(user_agent="geoapiExercises")
+geocode = RateLimiter(geolocator.geocode, min_delay_seconds=1, max_retries=3)
+# Local cache file
+CACHE_FILE = "geocode_cache.pkl"
+if os.path.exists(CACHE_FILE):
+    with open(CACHE_FILE, "rb") as f:
+        geo_cache = pickle.load(f)
+else:
+    geo_cache = {}
 
 headers = {
         "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -49,44 +65,60 @@ def get_wiki_page(url: str,**kwargs):
     # df_data = pd.DataFrame(table_data)
     # df_data.to_csv('/opt/airflow/data/football_stadiums.csv', index=False)
 
-    json_data = json.dumps(table_data, indent=4)
-    kwargs['ti'].xcom_push(key='wiki_data', value=json_data)
+    json_table_data = json.dumps(table_data, indent=4)
+    # kwargs['ti'].xcom_push(key='wiki_data', value=json_data)
 
-    return "OK"
+    return json_table_data
 
-def get_lan_Long(country, city, stadium):
+
+def get_lan_Long_cached(query):
+    # Return from cache if available
+    if query in geo_cache:
+        return geo_cache[query]
+    
     try:
-        geolocator = geopy.Nominatim(user_agent="geoapiExercises")
-        location = geolocator.geocode(f"{city}, {country}, {stadium}")
+        location = geocode(query)
         if location:
-            return location.latitude, location.longitude
+            result = (location.latitude, location.longitude)
         else:
-            return None, None
-    except Exception as e:
-        return None, None
+            result = (None, None)
+    except:
+        result = (None, None)
+    
+    geo_cache[query] = result
+    return result
 
 def transform_data(**kwargs):
     no_url="https://upload.wikimedia.org/wikipedia/commons/thumb/0/0f/N-space-available.png/400px-N-space-available.png"
-    wiki_data = kwargs['ti'].xcom_pull(key='wiki_data', task_ids='extract_data_from_wiki')
+    wiki_data = kwargs['ti'].xcom_pull(task_ids='extract_data_from_wiki')
     data = json.loads(wiki_data)
 
     wiki_df = pd.DataFrame(data)
 
     wiki_df['Image'] = wiki_df['Image'].apply(lambda x: no_url if x in [None,""," ",'\n'] else x)
-    wiki_df['location'] = wiki_df.apply(lambda row: get_lan_Long(row['Country'], row['City'], row['Stadium']), axis=1)
+    # wiki_df['location'] = wiki_df.apply(lambda row: get_lan_Long(row['Country'], row['City'], row['Stadium']), axis=1)
+    locations = []
+    for row in wiki_df.itertuples(index=False):
+        query = f"{row.City}, {row.Country}, {row.Stadium}"
+        locations.append(get_lan_Long_cached(query))
+    wiki_df['location'] = locations
 
-    transformed_json_data = json.dumps(data, indent=4)
-    kwargs['ti'].xcom_push(key='transformed_wiki_data', value=transformed_json_data)
+    wiki_df['Capacity'] = pd.to_numeric(wiki_df['Seating capacity'], errors='coerce').fillna(0).astype(int)
+
+    transformed_json_data = wiki_df.to_json(orient="records", indent=4)
+
+    # kwargs['ti'].xcom_push(key='transformed_wiki_data', value=transformed_json_data)
+    return transformed_json_data
+
+def upload_to_db(**kwargs):
+    wiki_data = kwargs['ti'].xcom_pull(task_ids='transform_data_wiki')
+    data = json.loads(wiki_data)
+    wiki_df = pd.DataFrame(data)
+    filename = f"stadium_data_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.csv"
+    wiki_df.to_csv(f'/opt/airflow/data/{filename}', index=False)
     return "OK"
-
-# if __name__ == "__main__":
-#     url upload.wikimedia.org/wikipedia/commons/thumb/b/b4/MCG_Panorama_24_July_2015.jpg/250px-MCG_Panorama_24_July_2015.jpg= "https://en.wikipedia.org/wiki/List_of_association_football_stadiums_by_capacity"
-#     # db_connection_string = 'postgresql://postgres:123%40Qwer@localhost:5432/trialanderror'
-
-#     get_wiki_page(url)
-
-#     text = get_wiki_page(url)
-#     print(text)
+    # db_connection_string = 'postgresql://postgres:123%40Qwer@localhost:5432/trialanderror'
+    # engine = create_engine(db_connection_string)
 
     # Step 2: Load data into PostgreSQL
     # engine = create_engine(db_connection_string)

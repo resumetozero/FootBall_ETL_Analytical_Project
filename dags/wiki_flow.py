@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 import os
 import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-from pipelines.wiki_scrapping import get_wiki_page, transform_data
+from pipelines.wiki_scrapping import get_wiki_page, transform_data, upload_to_db
 # -----------------
 # Username: admin
 # Password: auto genrated check logs of the container webserver_1   UYpABt7vggsDfSNB 
@@ -38,5 +38,15 @@ with DAG(
         task_id='transform_data_wiki',
         python_callable=transform_data,
         )
+        
+    #load to db
+    write_data_to_db = PythonOperator(
+        task_id='write_data_to_db',
+        python_callable= upload_to_db,
+    )
 
-#load
+    extract_data_from_wiki >> transform_data_wiki >> write_data_to_db
+# ----------------------------------
+# pipelines/wiki_scrapping.py
+# ----------------------------------
+
